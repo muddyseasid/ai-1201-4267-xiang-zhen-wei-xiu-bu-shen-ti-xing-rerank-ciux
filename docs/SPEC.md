@@ -5,6 +5,7 @@
 ## 业务请求
 
 - `POST /api/arrange-reminders` 接受 `query`、`scope`、`limit`、`facts` 及可选 `thread`。`query` 最长 480 个字符，结果量上限 20。样本业务字段为 `repair_scope`, `budget_class`, `filing_at`, `minimum_pledge`, `minimum_pool`, `available_reviews`。
+- 同一 `thread`（且同一 `actor`、同一 `scope`、历史时刻不晚于 `at`）的相邻查询共享工程线索：上一轮线索以 JSON 存入 `lookups.clue`（`kind=repair_project_clue`，含工程簇 `projects`、工程标签 `tags`、词线索 `terms`）。本轮只问一个维修部位、没有显式工程指向时，线索作为权重 `THREAD_WEIGHT=0.05` 的第三路名次通道进入 RRF，补回单凭部位词（中文整词切分下常与“部位+动作”复合词不等）召不回的同工程卡；该权重远低于词语通道 1.1 与业务域通道 0.65，两个工程共有该部位时不会翻转本轮直接相关性排序。本轮查询专名片段或 `facts.repair_scope` 明确指向另一工程簇时判定改查：不沿用旧线索，并把旧工程簇候选以原因码 `thread_project_switch` 整体淘汰。只改审批条件、工程指向不变时沿原工程重查，条件仍按本轮 `facts` 由各模块重新筛选。响应 `context.thread` 给出 `state`（`empty`/`carry`/`switch`）、线索名次 `lane` 与工程簇；`context.recall.thread_clue` 为线索通道名次长度。
 - `POST /api/releases` 接受 `command`、`expected`、`reason`、按模块传递的 `operations`、`withdrawals` 或独立 `restore`。每项变更全量替换同键记录，`{"ref":"物料标识","delete":true}` 删除原记录。相同命令重试返回原回执；以同一标识提交不同内容返回 409。
 - `GET /api/status` 返回已提交的版本号、当前模块摘要和最近 15 次发布。每条查询也记录版本、请求者和结果数量。有效期及窗口为 `[starts, ends)`，时间字段按 UTC 秒处理，样本用独立重放时钟。
 - 结果信用度与候选筛选属于业务规则。主要文本通道以标题、别名和原文的命中权重结合当前可见集合的逆文档频率打分；另一条按业务字段独立召回。秩融合对每路第 r 位累加 `权重 / (常数 + r)`，同分按记录号。窗口、权限、禁用和版本条件仍能淘汰命中项。

@@ -3,6 +3,8 @@ from math import log1p
 import re
 
 from ..schema import RepairReminder, active, instant, number, phrase, terms
+from .decisions import THREAD_WEIGHT, project_key, remember_thread_clue, resolve_thread
+
 
 class Shelf:
     def __init__(self, listings):
@@ -42,9 +44,10 @@ def lexical_candidates(frame, rows):
         budget_facts = row.budget_facts | {'starts': row.starts, 'ends': row.ends, 'field': row.field,
                              'keywords': row.keywords, 'matched': sorted(hits)}
         frame.reminder_cards[row.ref] = RepairReminder(row.ref, row.label, row.group, budget_facts).vote('lexical', weight)
-    augment(frame, visible)
+    resolution = augment(frame, visible)
     operational_constraints(frame)
     stabilize_filing_board(frame, visible)
+    remember_thread_clue(frame, visible, resolution)
 
 
 def permitted(frame, row):
@@ -79,7 +82,13 @@ def reciprocal(lanes):
 def augment(frame, visible):
     rank_based = tuple(item.ref for item in frame.ordered())
     policy_based = domain_lane(frame, visible)
-    fused = reciprocal(((LEXICAL_WEIGHT, rank_based), (DOMAIN_WEIGHT, policy_based)))
+    resolution = resolve_thread(frame, visible, rank_based, policy_based)
+    thread_based = resolution.lane if resolution.state == 'carry' and resolution.lane else ()
+    lanes = [(LEXICAL_WEIGHT, rank_based), (DOMAIN_WEIGHT, policy_based)]
+    if thread_based:
+        # 同一对话上一轮的工程线索只作为有界的第三路名次融合，不覆盖本轮证据。
+        lanes.append((THREAD_WEIGHT, thread_based))
+    fused = reciprocal(tuple(lanes))
     for ref, normal in fused.items():
         previous = frame.reminder_cards.get(ref)
         listing = visible[ref]
@@ -88,9 +97,23 @@ def augment(frame, visible):
                                      'keywords': listing.keywords, 'matched': []}
         else:
             budget_facts = previous.budget_facts
-        methods = tuple(method for method, ordering in (('term', rank_based), (DOMAIN_LABEL, policy_based)) if ref in ordering)
+        orderings = (('term', rank_based), (DOMAIN_LABEL, policy_based), ('thread_clue', thread_based))
+        methods = tuple(method for method, ordering in orderings if ref in ordering)
         frame.reminder_cards[ref] = RepairReminder(ref, listing.label, listing.group, budget_facts | {'recall': methods}).vote('rank_fusion', normal * RRF_OFFSET)
-    frame.filing_trace['recall'] = {'terms': len(rank_based), DOMAIN_LABEL: len(policy_based)}
+    if resolution.state == 'switch':
+        # 明确改查另一项工程：旧工程簇的卡即使与本轮部位词同形，也不再进入待办。
+        keep_projects = set(resolution.switch_keys)
+        excluded = []
+        for ref in list(frame.reminder_cards):
+            if project_key(visible[ref]) not in keep_projects:
+                excluded.append(ref)
+                frame.reject(ref, 'thread_project_switch')
+        resolution.evidence['excluded'] = excluded
+    trace_recall = {'terms': len(rank_based), DOMAIN_LABEL: len(policy_based)}
+    if resolution.state != 'empty':
+        trace_recall['thread_clue'] = len(thread_based)
+    frame.filing_trace['recall'] = trace_recall
+    return resolution
 
 
 def check_pledge_total(record, minimum):
